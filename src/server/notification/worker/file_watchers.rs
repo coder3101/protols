@@ -1,5 +1,5 @@
 use async_lsp::Error;
-use async_lsp::lsp_types::notification::{DidChangeWatchedFiles, Notification as N};
+use async_lsp::lsp_types::notification::DidChangeWatchedFiles;
 use async_lsp::lsp_types::request::{RegisterCapability, UnregisterCapability};
 use async_lsp::lsp_types::{
     DidChangeWatchedFilesRegistrationOptions, FileSystemWatcher, GlobPattern, OneOf, Registration,
@@ -14,6 +14,8 @@ pub(super) const FILE_WATCHER_ID: &str = "protols-proto-file-watcher";
 
 impl Worker {
     pub(super) async fn refresh_file_watchers(&self, paths: &OutermostPaths) {
+        use async_lsp::lsp_types::notification::Notification as _;
+
         let ClientCapabilitiesSummary {
             supports_watched_files_dynamic_registration,
             supports_relative_patterns,

@@ -8,9 +8,8 @@
 use async_lsp::lsp_types::{Diagnostic, DiagnosticSeverity};
 use tree_sitter::TreeCursor;
 
-use crate::utils;
-
 use super::parser::ProtoDocument;
+use crate::utils;
 
 impl ProtoDocument {
     /// Collects parse diagnostics by walking the raw syntax tree for `ERROR`
@@ -35,23 +34,13 @@ impl ProtoDocument {
                     },
                     ..Default::default()
                 });
+            } else if cursor.goto_first_child() {
+                continue;
+            }
 
-                if advance_to_next(&mut cursor) {
-                    continue;
-                }
-
+            if !advance_to_next(&mut cursor) {
                 break;
             }
-
-            if cursor.goto_first_child() {
-                continue;
-            }
-
-            if advance_to_next(&mut cursor) {
-                continue;
-            }
-
-            break;
         }
 
         errors
@@ -63,7 +52,6 @@ impl ProtoDocument {
 ///
 /// Returns `true` if advanced to a sibling or a parent's sibling, or `false` if
 /// the traversal is complete.
-#[inline]
 fn advance_to_next(cursor: &mut TreeCursor) -> bool {
     while !cursor.goto_next_sibling() {
         if !cursor.goto_parent() {
@@ -76,25 +64,25 @@ fn advance_to_next(cursor: &mut TreeCursor) -> bool {
 #[cfg(test)]
 mod test {
     use async_lsp::lsp_types::Url;
-    use insta::assert_yaml_snapshot;
 
-    use crate::document::parser::ProtoParser;
-    use crate::utils::compile_test_query;
+    use super::super::parser::ProtoParser;
+    use crate::server::state::DocumentVersion;
+    use crate::utils;
 
     #[test]
-    fn test_collect_parse_error() {
+    fn collect_parse_error() {
         let url: Url = "file://foo/bar.proto".parse().unwrap();
         let contents = include_str!("input/test_collect_parse_error1.proto");
-        let query = &compile_test_query();
+        let query = &utils::compile_test_query();
 
-        let parsed = ProtoParser::new().parse(url.clone(), contents, query);
+        let parsed = ProtoParser::new().parse(url.clone(), contents, DocumentVersion(1), query);
         assert!(parsed.is_some());
-        assert_yaml_snapshot!(parsed.unwrap().collect_parse_diagnostics());
+        insta::assert_yaml_snapshot!(parsed.unwrap().collect_parse_diagnostics());
 
         let contents = include_str!("input/test_collect_parse_error2.proto");
 
-        let parsed = ProtoParser::new().parse(url, contents, query);
+        let parsed = ProtoParser::new().parse(url, contents, DocumentVersion(1), query);
         assert!(parsed.is_some());
-        assert_yaml_snapshot!(parsed.unwrap().collect_parse_diagnostics());
+        insta::assert_yaml_snapshot!(parsed.unwrap().collect_parse_diagnostics());
     }
 }

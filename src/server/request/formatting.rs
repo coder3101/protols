@@ -4,7 +4,6 @@ use async_lsp::lsp_types::{
     DocumentFormattingParams, DocumentRangeFormattingParams, TextEdit, Url,
 };
 use async_lsp::{ErrorCode, ResponseError};
-use futures::FutureExt;
 use futures::future::BoxFuture;
 
 use crate::ProtoLanguageServer;
@@ -18,7 +17,7 @@ impl ProtoLanguageServer {
         let uri = params.text_document.uri;
 
         self.execute_formatting_pipeline(uri.clone(), move |formatter, text| async move {
-            formatter.format_document(uri.path(), text.as_str()).await
+            formatter.format_document(uri.path(), &text).await
         })
     }
 
@@ -31,7 +30,7 @@ impl ProtoLanguageServer {
 
         self.execute_formatting_pipeline(uri.clone(), move |formatter, text| async move {
             formatter
-                .format_document_range(&range, uri.path(), text.as_str())
+                .format_document_range(&range, uri.path(), &text)
                 .await
         })
     }
@@ -42,9 +41,11 @@ impl ProtoLanguageServer {
         f: F,
     ) -> BoxFuture<'static, Result<Option<Vec<TextEdit>>, ResponseError>>
     where
-        F: FnOnce(Arc<ClangFormatter>, Arc<String>) -> Fut + Send + 'static,
+        F: FnOnce(Arc<ClangFormatter>, Arc<str>) -> Fut + Send + 'static,
         Fut: futures::Future<Output = Option<Vec<TextEdit>>> + Send + 'static,
     {
+        use futures::FutureExt as _;
+
         let state = self.state.clone();
         let config = self.configs.clone();
         let guard = self.new_request_guard();
@@ -71,9 +72,10 @@ impl ProtoLanguageServer {
             });
 
         async move {
-            guard
-                .token()
-                .run_until_cancelled(formatting_pipeline)
+            use tokio_util::future::FutureExt as _;
+
+            formatting_pipeline
+                .with_cancellation_token(guard.token())
                 .await
                 .unwrap_or_else(|| {
                     Err(ResponseError::new(

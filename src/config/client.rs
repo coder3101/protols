@@ -12,6 +12,9 @@ pub struct ClientCapabilitiesSummary {
 
     /// True if the editor can process modern directory-relative absolute glob patterns (LSP 3.17+).
     pub supports_relative_patterns: bool,
+
+    /// True if the editor supports server-initiated `workspace/diagnostic/refresh` requests.
+    pub supports_workspace_diagnostic_refresh: bool,
 }
 
 impl From<&InitializeParams> for ClientCapabilitiesSummary {
@@ -20,8 +23,9 @@ impl From<&InitializeParams> for ClientCapabilitiesSummary {
             .work_done_progress
             .unwrap_or_default();
 
-        let capabilies = &value.capabilities;
-        let watched_files_caps = capabilies
+        let capabilities = &value.capabilities;
+
+        let watched_files_caps = capabilities
             .workspace
             .as_ref()
             .and_then(|w| w.did_change_watched_files.as_ref());
@@ -30,18 +34,25 @@ impl From<&InitializeParams> for ClientCapabilitiesSummary {
             .unwrap_or_default();
         let supports_relative_patterns = watched_files_caps
             .and_then(|cw| cw.relative_pattern_support)
-            .unwrap_or(false);
+            .unwrap_or_default();
+
+        let supports_workspace_diagnostic_refresh = capabilities
+            .workspace
+            .as_ref()
+            .and_then(|w| w.diagnostic.as_ref())
+            .and_then(|d| d.refresh_support)
+            .unwrap_or_default();
 
         Self {
             supports_work_done_progress,
             supports_watched_files_dynamic_registration,
             supports_relative_patterns,
+            supports_workspace_diagnostic_refresh,
         }
     }
 }
 
 impl ClientCapabilitiesSummary {
-    #[inline]
     pub fn build_work_done_progress_options(params: &InitializeParams) -> WorkDoneProgressOptions {
         let work_done_progress = params
             .capabilities

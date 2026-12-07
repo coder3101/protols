@@ -2,11 +2,10 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-pub(super) mod client;
-mod workspace;
+pub use self::workspace::{WorkspaceProtoConfigs, configure_workspace_folders};
 
-pub use workspace::WorkspaceProtoConfigs;
-pub use workspace::configure_workspace_folders;
+pub(crate) mod client;
+mod workspace;
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 #[serde(default)]

@@ -1,16 +1,14 @@
-use async_lsp::LanguageClient;
 use async_lsp::client_monitor::ClientProcessMonitorLayer;
 use async_lsp::concurrency::ConcurrencyLayer;
 use async_lsp::panic::CatchUnwindLayer;
 use async_lsp::server::LifecycleLayer;
 use async_lsp::tracing::TracingLayer;
 use clap::Parser;
-use cli::Cli;
-use server::ProtoLanguageServer;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceBuilder;
 
-use crate::transport::create_transport;
+use crate::cli::Cli;
+use crate::server::ProtoLanguageServer;
 
 mod cli;
 mod config;
@@ -20,7 +18,6 @@ mod formatter;
 mod log;
 // mod lsp;
 mod model;
-mod protoc;
 mod server;
 // mod state;
 mod transport;
@@ -30,7 +27,7 @@ const FALLBACK_INCLUDE_PATH: Option<&str> = option_env!("FALLBACK_INCLUDE_PATH")
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), transport::TransportError> {
-    use tokio_util::future::FutureExt;
+    use tokio_util::future::FutureExt as _;
 
     let cli = Cli::parse();
 
@@ -50,6 +47,8 @@ async fn main() -> Result<(), transport::TransportError> {
         let mut log_client = client.clone();
 
         tokio::spawn(async move {
+            use async_lsp::LanguageClient as _;
+
             while let Some(params) = rx.recv().await {
                 let _ = log_client.log_message(params);
             }
@@ -78,7 +77,7 @@ async fn main() -> Result<(), transport::TransportError> {
             .service(router)
     });
 
-    let (input, output) = create_transport(&cli).await?;
+    let (input, output) = transport::create_transport(&cli).await?;
 
     if server
         .run_buffered(input, output)

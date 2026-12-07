@@ -1,15 +1,14 @@
-use std::{
-    collections::{HashMap, HashSet},
-    env,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::collections::{HashMap, HashSet};
+use std::env;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use async_lsp::lsp_types::{Url, WorkspaceFolder};
-use futures::StreamExt;
 use pkg_config::Config;
 
-use crate::{config::ProtolsConfig, formatter::clang::ClangFormatter, utils::OutermostPaths};
+use super::ProtolsConfig;
+use crate::formatter::clang::ClangFormatter;
+use crate::utils::OutermostPaths;
 
 const CONFIG_FILE_NAMES: [&str; 2] = [".protols.toml", "protols.toml"];
 
@@ -46,9 +45,9 @@ impl WorkspaceProtoConfigs {
         }
     }
 
-    pub(super) async fn get_config_file_path(wroot: &PathBuf) -> Option<PathBuf> {
+    pub(super) async fn get_config_file_path(wroot: &Path) -> Option<PathBuf> {
         for file in CONFIG_FILE_NAMES {
-            let p = Path::new(&wroot).join(file);
+            let p = wroot.join(file);
 
             if tokio::fs::try_exists(&p).await.unwrap_or_default() {
                 return Some(p);
@@ -86,7 +85,7 @@ impl WorkspaceProtoConfigs {
         let upath = u.to_file_path().ok()?;
         self.workspaces
             .iter()
-            .find(|&k| upath.starts_with(k.to_file_path().unwrap()))
+            .find(|&k| k.to_file_path().is_ok_and(|wp| upath.starts_with(wp)))
     }
 
     pub fn set_init_include_paths(&mut self, paths: Vec<PathBuf>) {
@@ -97,33 +96,17 @@ impl WorkspaceProtoConfigs {
         let cfg = self.get_config_for_uri(uri)?;
         let w = self.get_workspace_for_uri(uri)?.to_file_path().ok()?;
 
-        let mut ipath: Vec<PathBuf> = cfg
-            .config
-            .include_paths
-            .iter()
-            .map(PathBuf::from)
-            .map(|p| if p.is_relative() { w.join(p) } else { p })
+        let cfg_paths = cfg.config.include_paths.iter().map(Path::new);
+        let cli_paths = self.cli_include_paths.iter().map(PathBuf::as_path);
+        let init_paths = self.init_include_paths.iter().map(PathBuf::as_path);
+
+        let mut ipath: Vec<_> = cfg_paths
+            .chain(cli_paths)
+            .chain(init_paths)
+            .map(|p| resolve_include_path(&w, p))
             .collect();
 
-        // Add CLI include paths
-        for path in &self.cli_include_paths {
-            if path.is_relative() {
-                ipath.push(w.join(path));
-            } else {
-                ipath.push(path.clone());
-            }
-        }
-
-        // Add initialization include paths
-        for path in &self.init_include_paths {
-            if path.is_relative() {
-                ipath.push(w.join(path));
-            } else {
-                ipath.push(path.clone());
-            }
-        }
-
-        ipath.push(w.clone());
+        ipath.push(w);
         ipath.extend_from_slice(&self.protoc_include_prefix);
         ipath.extend_from_slice(self.fallback_include_path.as_slice());
         Some(ipath)
@@ -188,6 +171,8 @@ const MAX_CONCURRENT_DISK_SCANS: usize = 4;
 pub async fn configure_workspace_folders(
     folders: &[WorkspaceFolder],
 ) -> Vec<ConfiguredWorkspaceFolder> {
+    use futures::StreamExt as _;
+
     if folders.is_empty() {
         return Vec::new();
     }
@@ -215,30 +200,45 @@ async fn configure_workspace_folder(wf: &WorkspaceFolder) -> Option<ConfiguredWo
     })
 }
 
-#[inline]
-async fn parse_config_file(path: &PathBuf) -> ProtolsConfig {
+async fn parse_config_file(path: &Path) -> ProtolsConfig {
     let Some(config_path) = WorkspaceProtoConfigs::get_config_file_path(path).await else {
         return ProtolsConfig::default();
     };
 
-    let Ok(bytes) = tokio::fs::read(config_path).await else {
+    let Ok(bytes) = tokio::fs::read(&config_path).await else {
         return ProtolsConfig::default();
     };
 
-    basic_toml::from_slice(&bytes).unwrap_or_default()
+    basic_toml::from_slice(&bytes)
+        .inspect_err(|error| {
+            tracing::warn!(
+            ?error,
+            path = %config_path.display(),
+            "Failed to parse config file, using defaults");
+        })
+        .unwrap_or_default()
+}
+
+fn resolve_include_path(workspace_root: &Path, path: &Path) -> PathBuf {
+    if path.is_relative() {
+        workspace_root.join(path)
+    } else {
+        path.to_path_buf()
+    }
 }
 
 #[cfg(test)]
 mod test {
+    use std::path::PathBuf;
+
     use async_lsp::lsp_types::{Url, WorkspaceFolder};
     use insta::assert_yaml_snapshot;
-    use std::path::PathBuf;
     use tempfile::tempdir;
 
     use super::{CONFIG_FILE_NAMES, WorkspaceProtoConfigs, configure_workspace_folders};
 
     #[tokio::test(flavor = "current_thread")]
-    async fn test_get_for_workspace() {
+    async fn get_for_workspace() {
         let tmpdir = tempdir().expect("failed to create temp directory");
         let tmpdir2 = tempdir().expect("failed to create temp2 directory");
         let f = tmpdir.path().join("protols.toml");
@@ -283,7 +283,7 @@ mod test {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn test_get_formatter_for_uri() {
+    async fn get_formatter_for_uri() {
         let tmpdir = tempdir().expect("failed to create temp directory");
         let tmpdir2 = tempdir().expect("failed to create temp2 directory");
         let f = tmpdir.path().join("protols.toml");
@@ -327,7 +327,7 @@ mod test {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn test_loading_different_config_files() {
+    async fn loading_different_config_files() {
         let tmpdir = tempdir().expect("failed to create temp directory");
 
         for file in CONFIG_FILE_NAMES {
@@ -355,7 +355,7 @@ mod test {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn test_cli_include_paths() {
+    async fn cli_include_paths() {
         let tmpdir = tempdir().expect("failed to create temp directory");
         let f = tmpdir.path().join("protols.toml");
         std::fs::write(f, include_str!("input/protols-valid.toml")).unwrap();
@@ -391,7 +391,7 @@ mod test {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn test_init_include_paths() {
+    async fn init_include_paths() {
         let tmpdir = tempdir().expect("failed to create temp directory");
         let f = tmpdir.path().join("protols.toml");
         std::fs::write(f, include_str!("input/protols-valid.toml")).unwrap();
@@ -436,7 +436,7 @@ mod test {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn test_fallback_include_path() {
+    async fn fallback_include_path() {
         let tmpdir = tempdir().expect("failed to create temp directory");
         let f = tmpdir.path().join("protols.toml");
         std::fs::write(f, include_str!("input/protols-valid.toml")).unwrap();

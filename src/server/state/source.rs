@@ -5,5 +5,5 @@ use super::DocumentVersion;
 #[derive(Clone)]
 pub struct SourceEntry {
     pub version: DocumentVersion,
-    pub content: Arc<String>,
+    pub content: Arc<str>,
 }

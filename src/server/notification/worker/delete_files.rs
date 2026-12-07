@@ -1,14 +1,14 @@
 use std::str::FromStr;
 
-use async_lsp::lsp_types::notification::{DidDeleteFiles, Notification as N};
+use async_lsp::lsp_types::notification::DidDeleteFiles;
 use async_lsp::lsp_types::{DeleteFilesParams, Url};
-
-use crate::server::state::cache::DocumentsGuardExt;
 
 use super::{Notification, Worker};
 
 impl Worker {
     pub(super) async fn delete_files(&mut self, params: DeleteFilesParams) {
+        use async_lsp::lsp_types::notification::Notification as _;
+
         let uris: Vec<_> = params
             .files
             .iter()
@@ -24,21 +24,9 @@ impl Worker {
             return;
         }
 
-        {
-            let (mut documents, mut sources) = self.state.write_lock_all().await;
+        self.diagnostic_registry.remove_uris(&uris).await;
 
-            for uri in uris {
-                if sources.remove(&uri).is_some() {
-                    tracing::warn!(
-                        method = DidDeleteFiles::METHOD,
-                        %uri,
-                        "Cache anomaly: received delete notification for a document that was still active in sources"
-                    );
-                }
-
-                documents.cancel_and_remove(&uri);
-            }
-        }
+        self.state.delete_paths(&uris).await;
     }
 }
 

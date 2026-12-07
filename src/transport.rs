@@ -1,8 +1,9 @@
-use crate::cli::Cli;
-use futures::io::{AsyncRead, AsyncWrite};
 use std::error::Error;
 use std::pin::Pin;
-use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
+
+use futures::io::{AsyncRead, AsyncWrite};
+
+use crate::cli::Cli;
 
 pub type TransportError = Box<dyn Error + Send + Sync>;
 pub type TransportResult<T> = Result<T, TransportError>;
@@ -55,33 +56,25 @@ async fn create_tcp_transport(address: &str) -> TransportResult<(LspReader, LspW
         .inspect_err(|e| eprintln!("Error: Failed to accept connection: {e}"))?;
 
     eprintln!("Client connected");
-    tracing::info!("Using TCP: {}", address);
+    tracing::info!("Using TCP: {address}");
 
-    let (reader, writer) = tokio::io::split(stream);
-
-    Ok((Box::pin(reader.compat()), Box::pin(writer.compat_write())))
+    Ok(wrap_stream(stream))
 }
 
 async fn create_pipe_transport(path: &str) -> TransportResult<(LspReader, LspWriter)> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::FileTypeExt;
-
-        if let Ok(metadata) = std::fs::metadata(path) {
-            if !metadata.file_type().is_socket() {
-                return Err(format!(
-                    "Path '{path}' exists and is not a socket. Refusing to overwrite.",
-                )
-                .into());
-            }
-
-            // In Unix, we must remove the existing socket file before binding.
-            // See https://man7.org/linux/man-pages/man7/unix.7.html#NOTES
-            let _ = std::fs::remove_file(path);
-        }
-
-        let listener = tokio::net::UnixListener::bind(path)
+        let listener = bind_unix_listener(path)
+            .await
             .inspect_err(|e| eprintln!("Failed to bind Unix domain socket {path}: {e}"))?;
+
+        // Safe to unlink after accept: connected streams keep working (unix(7) NOTES).
+        // https://man7.org/linux/man-pages/man7/unix.7.html#NOTES
+        let _socket_guard = std::mem::DropGuard::new(std::path::PathBuf::from(path), |path| {
+            if let Err(error) = std::fs::remove_file(&path) {
+                tracing::warn!(?error, path = %path.display(), "Failed to remove Unix domain socket");
+            }
+        });
 
         eprintln!("Listening on Unix domain socket: {path}. Waiting for client...");
 
@@ -91,39 +84,79 @@ async fn create_pipe_transport(path: &str) -> TransportResult<(LspReader, LspWri
             .inspect_err(|e| eprintln!("Error: Failed to accept connection: {e}"))?;
 
         eprintln!("Client connected");
-        tracing::info!("Using Unix domain socket: {}", path);
+        tracing::info!("Using Unix domain socket: {path}");
 
-        let (reader, writer) = tokio::io::split(stream);
-        Ok((Box::pin(reader.compat()), Box::pin(writer.compat_write())))
+        Ok(wrap_stream(stream))
     }
 
     #[cfg(windows)]
     {
-        let full_path = normalize_windows_pipe(path)?;
-
         use tokio::net::windows::named_pipe::ServerOptions;
+
+        let full_path = normalize_windows_pipe(path)?;
 
         let server = ServerOptions::new()
             .first_pipe_instance(true)
             .create(&full_path)
-            .inspect_err(|e| eprintln!("Failed to create Named Pipe {}: {}", full_path, e))?;
+            .inspect_err(|e| eprintln!("Failed to create Named Pipe {full_path}: {e}"))?;
 
-        eprintln!("LSP server listening on Named Pipe: {}", full_path);
+        eprintln!("LSP server listening on Named Pipe: {full_path}");
 
         server
             .connect()
             .await
-            .inspect_err(|e| eprintln!("Error: Failed to accept connection: {}", e))?;
+            .inspect_err(|e| eprintln!("Error: Failed to accept connection: {e}"))?;
 
         eprintln!("Client connected");
-        tracing::info!("Using Windows named pipe: {}", path);
+        tracing::info!("Using Windows named pipe: {path}");
 
-        let (reader, writer) = tokio::io::split(server);
-        Ok((Box::pin(reader.compat()), Box::pin(writer.compat_write())))
+        Ok(wrap_stream(server))
     }
 
     #[cfg(not(any(unix, windows)))]
     Err("Pipes are not supported on this platform".into())
+}
+
+fn wrap_stream<S>(stream: S) -> (LspReader, LspWriter)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + 'static,
+{
+    use tokio_util::compat::{TokioAsyncReadCompatExt as _, TokioAsyncWriteCompatExt as _};
+
+    let (reader, writer) = tokio::io::split(stream);
+    (Box::pin(reader.compat()), Box::pin(writer.compat_write()))
+}
+
+#[cfg(unix)]
+async fn bind_unix_listener(path: &str) -> TransportResult<tokio::net::UnixListener> {
+    use std::io::ErrorKind;
+    use std::os::unix::fs::FileTypeExt as _;
+
+    let err = match tokio::net::UnixListener::bind(path) {
+        Ok(listener) => return Ok(listener),
+        Err(err) => err,
+    };
+
+    if err.kind() != ErrorKind::AddrInUse {
+        return Err(err.into());
+    }
+
+    if !std::fs::symlink_metadata(path)?.file_type().is_socket() {
+        return Err(
+            format!("Path '{path}' exists and is not a socket. Refusing to overwrite.").into(),
+        );
+    }
+
+    match tokio::net::UnixStream::connect(path).await {
+        Ok(_) => Err(format!("Unix domain socket '{path}' is already in use.").into()),
+        Err(err) if err.kind() == ErrorKind::ConnectionRefused => {
+            // Remove a stale socket left by a crashed process;
+            // EADDRINUSE alone does not tell if it is dead.
+            std::fs::remove_file(path)?;
+            Ok(tokio::net::UnixListener::bind(path)?)
+        }
+        Err(err) => Err(err.into()),
+    }
 }
 
 /// Normalizes a string into a valid Windows Named Pipe path format.
@@ -183,6 +216,8 @@ fn create_stdio_transport() -> TransportResult<(LspReader, LspWriter)> {
     // Fallback to spawn blocking read/write otherwise.
     #[cfg(not(unix))]
     {
+        use tokio_util::compat::{TokioAsyncReadCompatExt as _, TokioAsyncWriteCompatExt as _};
+
         let stdin = tokio::io::stdin();
         let stdout = tokio::io::stdout();
 
@@ -193,29 +228,87 @@ fn create_stdio_transport() -> TransportResult<(LspReader, LspWriter)> {
     }
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn test_unix_socket_wont_delete_regular_file() {
-    use tempfile::NamedTempFile;
-    let file = NamedTempFile::new().unwrap();
-    let path = file.path().to_str().unwrap();
-
-    let cli = Cli {
-        pipe: Some(path.to_owned()),
-        ..Default::default()
-    };
-
-    let result = create_transport(&cli).await;
-    assert!(result.is_err());
-    assert!(std::path::Path::new(path).exists());
-}
-
 #[cfg(test)]
-mod test {
+mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn unix_socket_wont_delete_regular_file() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path().to_str().unwrap();
+
+        let cli = Cli {
+            pipe: Some(path.to_owned()),
+            ..Default::default()
+        };
+
+        let result = create_transport(&cli).await;
+        assert!(result.is_err());
+        assert!(std::path::Path::new(path).exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn unix_socket_replaces_stale_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket_path = dir.path().join("stale.sock");
+        let path = socket_path.to_str().unwrap();
+
+        let old_listener = tokio::net::UnixListener::bind(path).unwrap();
+        drop(old_listener);
+        assert!(socket_path.exists());
+
+        let _new_listener = bind_unix_listener(path).await.unwrap();
+        assert!(socket_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn unix_socket_rejects_active_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket_path = dir.path().join("active.sock");
+        let path = socket_path.to_str().unwrap();
+
+        let _active_listener = tokio::net::UnixListener::bind(path).unwrap();
+
+        let result = bind_unix_listener(path).await;
+        assert!(result.is_err());
+        assert!(socket_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn unix_socket_removed_after_accept() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket_path = dir.path().join("cleanup.sock");
+        let path = socket_path.to_str().unwrap();
+
+        let cli = Cli {
+            pipe: Some(path.to_owned()),
+            ..Default::default()
+        };
+
+        let client = async {
+            while !socket_path.exists() {
+                tokio::task::yield_now().await;
+            }
+            tokio::net::UnixStream::connect(path).await.unwrap()
+        };
+
+        let (transport, _stream) = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            futures::future::join(create_transport(&cli), client),
+        )
+        .await
+        .unwrap();
+        let (_reader, _writer) = transport.unwrap();
+
+        assert!(!socket_path.exists());
+    }
+
     #[test]
-    fn test_windows_pipe_normalization() {
+    fn windows_pipe_normalization() {
         assert_eq!(
             normalize_windows_pipe(r"lsp\protols").unwrap(),
             r"\\.\pipe\lsp\protols"

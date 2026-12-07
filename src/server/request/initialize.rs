@@ -2,41 +2,43 @@ use std::path::PathBuf;
 
 use async_lsp::ResponseError;
 use async_lsp::lsp_types::{
-    CompletionOptions, DefinitionOptions, FileOperationFilter, FileOperationPattern,
-    FileOperationPatternKind, FileOperationRegistrationOptions, HoverOptions,
-    HoverProviderCapability, InitializeParams, InitializeResult, OneOf, RenameOptions,
-    ServerCapabilities, ServerInfo, TextDocumentSyncCapability, TextDocumentSyncKind,
-    WorkDoneProgressOptions, WorkspaceFileOperationsServerCapabilities,
-    WorkspaceFoldersServerCapabilities, WorkspaceServerCapabilities, WorkspaceSymbolOptions,
+    CompletionOptions, DefinitionOptions, DiagnosticOptions, DiagnosticServerCapabilities,
+    FileOperationFilter, FileOperationPattern, FileOperationPatternKind,
+    FileOperationRegistrationOptions, HoverOptions, HoverProviderCapability, InitializeParams,
+    InitializeResult, OneOf, RenameOptions, SaveOptions, ServerCapabilities, ServerInfo,
+    TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
+    TextDocumentSyncSaveOptions, WorkDoneProgressOptions,
+    WorkspaceFileOperationsServerCapabilities, WorkspaceFoldersServerCapabilities,
+    WorkspaceServerCapabilities, WorkspaceSymbolOptions,
 };
-use futures::FutureExt;
 use futures::future::BoxFuture;
 use serde_json::Value;
 
 use crate::ProtoLanguageServer;
+use crate::config;
 use crate::config::client::ClientCapabilitiesSummary;
-use crate::config::configure_workspace_folders;
 
 impl ProtoLanguageServer {
     pub(in crate::server) fn initialize(
         &mut self,
         params: InitializeParams,
     ) -> BoxFuture<'static, Result<InitializeResult, ResponseError>> {
+        use futures::FutureExt as _;
+
         log_client_info(&params);
 
         self.state.set_client_capabilities((&params).into());
 
         let configs = self.configs.clone();
         let include_paths = parse_init_include_paths(&params);
-        let workspace = Some(build_workspace_capabilities(&params));
-        let definition_provider = build_definition_provider(&params);
-        let hover_provider = build_hover_provider(&params);
-        let workspace_symbol_provider = build_workspace_symbol_provider(&params);
-        let rename_provider = build_rename_provider(&params);
+
+        let capabilities = build_server_capabilities(&params);
+
+        let workspace_folders = params.workspace_folders;
 
         async move {
-            let folders = params.workspace_folders.as_deref().unwrap_or_default();
-            let configured_folders = configure_workspace_folders(folders).await;
+            let folders = workspace_folders.as_deref().unwrap_or_default();
+            let configured_folders = config::configure_workspace_folders(folders).await;
 
             {
                 let mut config = configs.write().await;
@@ -49,7 +51,7 @@ impl ProtoLanguageServer {
                     config.set_init_include_paths(include_paths);
                 }
 
-                if params.workspace_folders.as_ref().is_none_or(Vec::is_empty) {
+                if workspace_folders.as_ref().is_none_or(Vec::is_empty) {
                     tracing::info!("Running in no workspace mode");
                     config.no_workspace_mode();
                 } else {
@@ -61,26 +63,10 @@ impl ProtoLanguageServer {
             }
 
             let response = InitializeResult {
-                capabilities: ServerCapabilities {
-                    // todo(): We might prefer incremental sync at some later stage
-                    text_document_sync: Some(TextDocumentSyncCapability::Kind(
-                        TextDocumentSyncKind::FULL,
-                    )),
-                    workspace,
-                    definition_provider,
-                    // hover_provider,
-                    document_symbol_provider: Some(OneOf::Left(true)),
-                    // workspace_symbol_provider,
-                    completion_provider: Some(CompletionOptions::default()),
-                    rename_provider,
-                    document_formatting_provider: Some(OneOf::Left(true)),
-                    document_range_formatting_provider: Some(OneOf::Left(true)),
-                    references_provider: Some(OneOf::Left(true)),
-                    ..ServerCapabilities::default()
-                },
+                capabilities,
                 server_info: Some(ServerInfo {
-                    name: env!("CARGO_PKG_NAME").to_string(),
-                    version: Some(env!("CARGO_PKG_VERSION").to_string()),
+                    name: env!("CARGO_PKG_NAME").to_owned(),
+                    version: Some(env!("CARGO_PKG_VERSION").to_owned()),
                 }),
             };
 
@@ -90,8 +76,35 @@ impl ProtoLanguageServer {
     }
 }
 
+fn build_server_capabilities(params: &InitializeParams) -> ServerCapabilities {
+    ServerCapabilities {
+        text_document_sync: Some(TextDocumentSyncCapability::Options(
+            TextDocumentSyncOptions {
+                // todo(): We might prefer incremental sync at some later stage
+                change: Some(TextDocumentSyncKind::FULL),
+                open_close: Some(true),
+                save: Some(TextDocumentSyncSaveOptions::SaveOptions(SaveOptions {
+                    include_text: None,
+                })),
+                ..Default::default()
+            },
+        )),
+        workspace: Some(build_workspace_capabilities(params)),
+        // definition_provider: build_definition_provider(params),
+        // hover_provider: build_hover_provider(params),
+        document_symbol_provider: Some(OneOf::Left(true)),
+        // workspace_symbol_provider: build_workspace_symbol_provider(params),
+        // completion_provider: Some(CompletionOptions::default()),
+        // rename_provider: build_rename_provider(params),
+        document_formatting_provider: Some(OneOf::Left(true)),
+        document_range_formatting_provider: Some(OneOf::Left(true)),
+        // references_provider: Some(OneOf::Left(true)),
+        diagnostic_provider: Some(build_diagnostic_provider(params)),
+        ..Default::default()
+    }
+}
+
 /// Parse `include_paths` from initialization options
-#[inline]
 fn parse_init_include_paths(params: &InitializeParams) -> Vec<PathBuf> {
     let Some(paths) = params
         .initialization_options
@@ -118,7 +131,6 @@ fn parse_init_include_paths(params: &InitializeParams) -> Vec<PathBuf> {
         .collect()
 }
 
-#[inline]
 fn log_client_info(params: &InitializeParams) {
     let name = params
         .client_info
@@ -133,7 +145,6 @@ fn log_client_info(params: &InitializeParams) {
     tracing::info!("Connected with client {name} {version}");
 }
 
-#[inline]
 fn build_workspace_capabilities(params: &InitializeParams) -> WorkspaceServerCapabilities {
     let file_operations = build_file_operations(params);
 
@@ -153,7 +164,6 @@ fn build_workspace_capabilities(params: &InitializeParams) -> WorkspaceServerCap
     }
 }
 
-#[inline]
 fn build_file_operations(
     params: &InitializeParams,
 ) -> Option<WorkspaceFileOperationsServerCapabilities> {
@@ -176,7 +186,6 @@ fn build_file_operations(
     })
 }
 
-#[inline]
 fn build_file_operation_filters() -> FileOperationRegistrationOptions {
     FileOperationRegistrationOptions {
         filters: vec![FileOperationFilter {
@@ -190,7 +199,6 @@ fn build_file_operation_filters() -> FileOperationRegistrationOptions {
     }
 }
 
-#[inline]
 fn build_definition_provider(params: &InitializeParams) -> Option<OneOf<bool, DefinitionOptions>> {
     params
         .capabilities
@@ -206,7 +214,6 @@ fn build_definition_provider(params: &InitializeParams) -> Option<OneOf<bool, De
         })
 }
 
-#[inline]
 fn build_hover_provider(params: &InitializeParams) -> Option<HoverProviderCapability> {
     params
         .capabilities
@@ -222,7 +229,6 @@ fn build_hover_provider(params: &InitializeParams) -> Option<HoverProviderCapabi
         })
 }
 
-#[inline]
 fn build_workspace_symbol_provider(
     params: &InitializeParams,
 ) -> Option<OneOf<bool, WorkspaceSymbolOptions>> {
@@ -242,7 +248,6 @@ fn build_workspace_symbol_provider(
         })
 }
 
-#[inline]
 fn build_rename_provider(params: &InitializeParams) -> Option<OneOf<bool, RenameOptions>> {
     let work_done_progress_options =
         ClientCapabilitiesSummary::build_work_done_progress_options(params);
@@ -258,4 +263,16 @@ fn build_rename_provider(params: &InitializeParams) -> Option<OneOf<bool, Rename
                 work_done_progress_options,
             })
         })
+}
+
+fn build_diagnostic_provider(params: &InitializeParams) -> DiagnosticServerCapabilities {
+    let work_done_progress_options =
+        ClientCapabilitiesSummary::build_work_done_progress_options(params);
+
+    DiagnosticServerCapabilities::Options(DiagnosticOptions {
+        identifier: Some(String::from("protols")),
+        inter_file_dependencies: true,
+        workspace_diagnostics: true,
+        work_done_progress_options,
+    })
 }

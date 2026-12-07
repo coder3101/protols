@@ -1,9 +1,9 @@
 use async_lsp::ClientSocket;
-use async_lsp::lsp_types::WorkDoneProgressCreateParams;
-use async_lsp::lsp_types::request::{Request, WorkDoneProgressCreate};
+use async_lsp::lsp_types::notification::Progress;
+use async_lsp::lsp_types::request::WorkDoneProgressCreate;
 use async_lsp::lsp_types::{
     ProgressParams, ProgressParamsValue, ProgressToken, WorkDoneProgress, WorkDoneProgressBegin,
-    WorkDoneProgressEnd, WorkDoneProgressReport, notification::Progress,
+    WorkDoneProgressCreateParams, WorkDoneProgressEnd, WorkDoneProgressReport,
 };
 
 use crate::config::client::ClientCapabilitiesSummary;
@@ -21,6 +21,8 @@ impl LspProgressChannel {
         token: ProgressToken,
         cancellable: bool,
     ) -> Option<Self> {
+        use async_lsp::lsp_types::request::Request as _;
+
         if !client_capabilities.supports_work_done_progress {
             return None;
         }

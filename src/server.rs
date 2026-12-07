@@ -2,42 +2,40 @@ use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use async_lsp::{
-    ClientSocket,
-    lsp_types::{
-        notification::{
-            DidChangeTextDocument, DidChangeWatchedFiles, DidChangeWorkspaceFolders,
-            DidCloseTextDocument, DidCreateFiles, DidDeleteFiles, DidOpenTextDocument,
-            DidRenameFiles, DidSaveTextDocument, Exit, Initialized, SetTrace,
-        },
-        request::{
-            Completion, DocumentSymbolRequest, Formatting, GotoDefinition, HoverRequest,
-            Initialize, PrepareRenameRequest, RangeFormatting, References, Rename, Shutdown,
-            WorkspaceSymbolRequest,
-        },
-    },
-    router::Router,
+use async_lsp::ClientSocket;
+use async_lsp::lsp_types::notification::{
+    DidChangeTextDocument, DidChangeWatchedFiles, DidChangeWorkspaceFolders, DidCloseTextDocument,
+    DidCreateFiles, DidDeleteFiles, DidOpenTextDocument, DidRenameFiles, DidSaveTextDocument, Exit,
+    Initialized, SetTrace,
 };
-use tokio::sync::{RwLock, mpsc::Sender};
-use tokio_util::sync::{CancellationToken, DropGuard};
+use async_lsp::lsp_types::request::{
+    Completion, DocumentDiagnosticRequest, DocumentSymbolRequest, Formatting, GotoDefinition,
+    HoverRequest, Initialize, PrepareRenameRequest, RangeFormatting, References, Rename, Shutdown,
+    WorkspaceDiagnosticRequest, WorkspaceSymbolRequest,
+};
+use async_lsp::router::Router;
+use tokio::sync::RwLock;
+use tokio::sync::mpsc::Sender;
+use tokio_util::sync::CancellationToken;
 
-use crate::{config::WorkspaceProtoConfigs, log};
+use self::diagnostic::DiagnosticRegistry;
+use self::notification::Notification;
+use self::state::ProtoLanguageState;
+use crate::config::WorkspaceProtoConfigs;
+use crate::log;
 
-use notification::Notification;
-use notification::worker::Worker;
-use state::ProtoLanguageState;
-
+mod diagnostic;
 mod notification;
-pub(crate) mod progress;
+mod progress;
 mod request;
 pub(super) mod state;
 
 pub struct ProtoLanguageServer {
-    pub client: ClientSocket,
     pub state: ProtoLanguageState,
-    pub configs: Arc<RwLock<WorkspaceProtoConfigs>>,
+    pub configs: Arc<tokio::sync::RwLock<WorkspaceProtoConfigs>>,
     pub shutdown_token: CancellationToken,
     notification_tx: Sender<Notification>,
+    diagnostic_registry: DiagnosticRegistry,
 }
 
 impl ProtoLanguageServer {
@@ -53,20 +51,24 @@ impl ProtoLanguageServer {
             fallback_include_path,
         )));
         let state = ProtoLanguageState::new();
-        let notification_tx = Worker::start(
+
+        let diagnostic_registry = DiagnosticRegistry::new(state.clone(), client.clone());
+
+        let notification_tx = notification::worker::Worker::start(
             state.clone(),
             configs.clone(),
+            diagnostic_registry.clone(),
+            client,
             log_handle,
-            client.clone(),
             shutdown_token.child_token(),
         );
 
         Self {
-            client,
             state,
             configs,
             shutdown_token,
             notification_tx,
+            diagnostic_registry,
         }
     }
 
@@ -104,34 +106,29 @@ impl ProtoLanguageServer {
             .request::<DocumentSymbolRequest, _>(Self::document_symbol)
             // .request::<WorkspaceSymbolRequest, _>(Self::workspace_symbol)
             .request::<Formatting, _>(Self::formatting)
-            .request::<RangeFormatting, _>(Self::range_formatting);
+            .request::<RangeFormatting, _>(Self::range_formatting)
+            .request::<DocumentDiagnosticRequest, _>(Self::document_diagnostic)
+            .request::<WorkspaceDiagnosticRequest, _>(Self::workspace_diagnostic);
 
         // Handling notification
         router
-            .notification::<Initialized>(Self::handle_notification::<Initialized>)
-            .notification::<SetTrace>(Self::handle_notification::<SetTrace>)
-            .notification::<DidSaveTextDocument>(Self::handle_notification::<DidSaveTextDocument>)
-            .notification::<DidOpenTextDocument>(Self::handle_notification::<DidOpenTextDocument>)
-            .notification::<DidChangeTextDocument>(
-                Self::handle_notification::<DidChangeTextDocument>,
-            )
-            .notification::<DidCloseTextDocument>(Self::handle_notification::<DidCloseTextDocument>)
-            .notification::<DidCreateFiles>(Self::handle_notification::<DidCreateFiles>)
-            .notification::<DidRenameFiles>(Self::handle_notification::<DidRenameFiles>)
-            .notification::<DidDeleteFiles>(Self::handle_notification::<DidDeleteFiles>)
-            .notification::<DidChangeWorkspaceFolders>(
-                Self::handle_notification::<DidChangeWorkspaceFolders>,
-            )
-            .notification::<DidChangeWatchedFiles>(
-                Self::handle_notification::<DidChangeWatchedFiles>,
-            )
-            .notification::<Exit>(Self::handle_notification::<Exit>);
+            .notification::<Initialized>(Self::handle_notification)
+            .notification::<SetTrace>(Self::handle_notification)
+            .notification::<DidSaveTextDocument>(Self::handle_notification)
+            .notification::<DidOpenTextDocument>(Self::handle_notification)
+            .notification::<DidChangeTextDocument>(Self::handle_notification)
+            .notification::<DidCloseTextDocument>(Self::handle_notification)
+            .notification::<DidCreateFiles>(Self::handle_notification)
+            .notification::<DidRenameFiles>(Self::handle_notification)
+            .notification::<DidDeleteFiles>(Self::handle_notification)
+            .notification::<DidChangeWorkspaceFolders>(Self::handle_notification)
+            .notification::<DidChangeWatchedFiles>(Self::handle_notification)
+            .notification::<Exit>(Self::handle_notification);
 
         router
     }
 
-    #[inline]
-    pub fn new_request_guard(&self) -> DropGuard {
+    pub fn new_request_guard(&self) -> tokio_util::sync::DropGuard {
         self.shutdown_token.child_token().drop_guard()
     }
 }

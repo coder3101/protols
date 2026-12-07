@@ -3,23 +3,19 @@ use std::sync::Arc;
 
 use async_lsp::lsp_types::Url;
 use futures::future::{BoxFuture, Shared};
-use tokio::sync::RwLockWriteGuard;
 use tokio_util::sync::CancellationToken;
 
 use super::DocumentVersion;
 use super::error::CoreError;
 use crate::document::ProtoDocument;
 
-pub(super) type ParsingResult = Result<Arc<ProtoDocument>, CoreError>;
+pub(crate) type ParsingResult = Result<Arc<ProtoDocument>, CoreError>;
 
 pub(super) type SharedParsingFuture = Shared<BoxFuture<'static, ParsingResult>>;
 
 #[derive(Clone)]
 pub enum CacheEntry {
-    Ready {
-        version: DocumentVersion,
-        result: ParsingResult,
-    },
+    Ready(ParsingResult),
     Pending {
         version: DocumentVersion,
         future: SharedParsingFuture,
@@ -29,44 +25,18 @@ pub enum CacheEntry {
 }
 
 impl CacheEntry {
-    pub(super) fn is_transient_error(result: &Result<Arc<ProtoDocument>, CoreError>) -> bool {
-        match result {
-            Ok(_)
-            | Err(
-                CoreError::DiskIoError { .. }
-                | CoreError::InvalidPath { .. }
-                | CoreError::InvalidExtension { .. }
-                | CoreError::SourceNotFound { .. }
-                | CoreError::InternalError { .. },
-            ) => false,
-            Err(
-                CoreError::DocumentNotFound { .. }
-                | CoreError::ParserError { .. }
-                | CoreError::RequestCancelled { .. }
-                | CoreError::FileTooLarge { .. },
-            ) => true,
-        }
-    }
-
     pub(super) fn finalize(
         &mut self,
-        version: DocumentVersion,
-        parse_result: Result<Arc<ProtoDocument>, CoreError>,
+        expected_version: DocumentVersion,
+        parse_result: ParsingResult,
     ) {
-        if let Self::Pending {
-            version: current_version,
-            ..
-        } = self
-            && version == *current_version
+        if let Self::Pending { version, .. } = self
+            && expected_version == *version
         {
-            *self = Self::Ready {
-                version,
-                result: parse_result,
-            };
+            *self = Self::Ready(parse_result);
         }
     }
 
-    #[inline]
     pub fn cancel(&self) {
         if let Self::Pending { cancel_token, .. } = self {
             cancel_token.cancel();
@@ -74,22 +44,6 @@ impl CacheEntry {
     }
 }
 
-pub(super) fn get_uri(result: &Result<Arc<ProtoDocument>, CoreError>) -> &Url {
-    match result {
-        Ok(d) => &d.uri,
-        Err(
-            CoreError::DiskIoError { uri, .. }
-            | CoreError::DocumentNotFound { uri }
-            | CoreError::InternalError { uri }
-            | CoreError::InvalidPath { uri }
-            | CoreError::InvalidExtension { uri }
-            | CoreError::FileTooLarge { uri, .. }
-            | CoreError::ParserError { uri }
-            | CoreError::RequestCancelled { uri }
-            | CoreError::SourceNotFound { uri },
-        ) => uri,
-    }
-}
 pub trait DocumentsGuardExt {
     /// Forces the document state to `Dirty`, cancels any pending background tasks,
     /// and returns `true` if the document already existed in the cache.
@@ -100,7 +54,7 @@ pub trait DocumentsGuardExt {
     fn cancel_and_remove(&mut self, uri: &Url) -> Option<CacheEntry>;
 }
 
-impl DocumentsGuardExt for RwLockWriteGuard<'_, HashMap<Url, CacheEntry>> {
+impl DocumentsGuardExt for tokio::sync::RwLockWriteGuard<'_, HashMap<Url, CacheEntry>> {
     fn set_dirty(&mut self, uri: &Url) -> bool {
         if let Some(entry) = self.get_mut(uri) {
             entry.cancel();
@@ -109,7 +63,8 @@ impl DocumentsGuardExt for RwLockWriteGuard<'_, HashMap<Url, CacheEntry>> {
             return true;
         }
 
-        self.insert(uri.clone(), CacheEntry::Dirty).is_some()
+        self.insert(uri.clone(), CacheEntry::Dirty);
+        false
     }
 
     fn cancel_and_remove(&mut self, uri: &Url) -> Option<CacheEntry> {
@@ -118,5 +73,12 @@ impl DocumentsGuardExt for RwLockWriteGuard<'_, HashMap<Url, CacheEntry>> {
         entry.cancel();
 
         Some(entry)
+    }
+}
+
+pub(crate) fn result_uri(result: &ParsingResult) -> &Url {
+    match result {
+        Ok(d) => &d.uri,
+        Err(err) => err.uri(),
     }
 }

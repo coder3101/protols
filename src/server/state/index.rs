@@ -2,7 +2,7 @@ use async_lsp::lsp_types::Url;
 use tokio_util::sync::CancellationToken;
 use walkdir::{DirEntry, WalkDir};
 
-use crate::server::progress::{LspProgressReporter, OptionReporterExt};
+use crate::server::progress::LspProgressReporter;
 use crate::server::state::unique_uris::UniqueUris;
 use crate::utils::OutermostPaths;
 
@@ -10,14 +10,17 @@ impl super::ProtoLanguageState {
     pub async fn index_folders(
         &self,
         paths: OutermostPaths,
-        cancel_token: CancellationToken,
         progress_reporter: Option<LspProgressReporter>,
     ) {
+        use crate::server::progress::OptionReporterExt as _;
+
         if paths.is_empty() {
             return;
         }
 
-        let cancel_token_clone = cancel_token.clone();
+        let guard = CancellationToken::new().drop_guard();
+        let token = guard.token();
+        let cancel_token = token.clone();
 
         let uris: Vec<_> = tokio::task::spawn_blocking(move || {
             let trace_walkdir_error = |item: &Result<DirEntry, walkdir::Error>| {
@@ -46,9 +49,9 @@ impl super::ProtoLanguageState {
         .await
         .unwrap_or_default();
 
-        progress_reporter.report(20, "Scan completed. Starting file parsing...");
+        if !uris.is_empty() && !token.is_cancelled() {
+            progress_reporter.report(20, "Scan completed. Starting file parsing...");
 
-        if !uris.is_empty() && !cancel_token_clone.is_cancelled() {
             tracing::info!(
                 "Workspace scan completed. Booking cache for {} .proto files...",
                 uris.len()
@@ -57,7 +60,7 @@ impl super::ProtoLanguageState {
             let (finalized, _) = self
                 .query_documents_batch(
                     UniqueUris::new(uris),
-                    cancel_token_clone,
+                    token.clone(),
                     progress_reporter.with_range(20, 100),
                     false,
                 )

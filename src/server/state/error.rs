@@ -66,3 +66,33 @@ impl From<CoreError> for ResponseError {
         }
     }
 }
+
+impl CoreError {
+    pub(crate) fn uri(&self) -> &Url {
+        match self {
+            Self::DiskIoError { uri, .. }
+            | Self::DocumentNotFound { uri }
+            | Self::InternalError { uri }
+            | Self::InvalidPath { uri }
+            | Self::InvalidExtension { uri }
+            | Self::FileTooLarge { uri, .. }
+            | Self::ParserError { uri }
+            | Self::RequestCancelled { uri }
+            | Self::SourceNotFound { uri } => uri,
+        }
+    }
+
+    pub(crate) fn is_transient(&self) -> bool {
+        match self {
+            Self::DiskIoError { .. }
+            | Self::InvalidPath { .. }
+            | Self::InvalidExtension { .. }
+            | Self::SourceNotFound { .. }
+            | Self::InternalError { .. } => false,
+            Self::DocumentNotFound { .. }
+            | Self::ParserError { .. }
+            | Self::RequestCancelled { .. }
+            | Self::FileTooLarge { .. } => true,
+        }
+    }
+}

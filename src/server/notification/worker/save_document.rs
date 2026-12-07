@@ -4,7 +4,9 @@ use super::{Notification, Worker};
 
 impl Worker {
     pub(super) async fn save_document(&mut self, params: DidSaveTextDocumentParams) {
-        todo!("Add protoc diagnostic update");
+        let uri = params.text_document.uri;
+
+        self.diagnostic_registry.mark_clean_open(uri).await;
     }
 }
 

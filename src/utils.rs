@@ -217,12 +217,13 @@ impl OutermostPaths {
         raw_paths.dedup();
 
         let mut outermost = Vec::with_capacity(raw_paths.len());
-        let mut last_added = None;
 
-        for path in &raw_paths {
-            if !last_added.is_some_and(|outer| path.starts_with(outer)) {
-                outermost.push(path.clone());
-                last_added = Some(path);
+        for path in raw_paths {
+            if !outermost
+                .last()
+                .is_some_and(|outer| path.starts_with(outer))
+            {
+                outermost.push(path);
             }
         }
 
