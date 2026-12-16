@@ -1,0 +1,27 @@
+---
+source: src/server/request/workspace_symbol.rs
+expression: author_symbols
+---
+- name: Author
+  kind: 23
+  location:
+    uri: "file://<redacted>/input/b.proto"
+    range:
+      start:
+        line: 5
+        character: 8
+      end:
+        line: 5
+        character: 14
+- name: author
+  kind: 8
+  containerName: Book
+  location:
+    uri: "file://<redacted>/input/a.proto"
+    range:
+      start:
+        line: 11
+        character: 10
+      end:
+        line: 11
+        character: 16

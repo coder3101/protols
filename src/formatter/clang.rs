@@ -1,23 +1,19 @@
-#![allow(clippy::needless_late_init)]
-use std::{
-    borrow::Cow,
-    fs::File,
-    io::Write,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::borrow::Cow;
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::time::Duration;
 
 use async_lsp::lsp_types::{Position, Range, TextEdit};
 use hard_xml::XmlRead;
 use serde::Serialize;
-use tempfile::{TempDir, tempdir};
+use tokio::process::Command;
 
-use super::ProtoFormatter;
+const CLANG_FORMAT_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct ClangFormatter {
-    pub path: String,
-    working_dir: Option<String>,
-    temp_dir: TempDir,
+    pub path: OsString,
+    working_dir: Option<PathBuf>,
 }
 
 #[derive(XmlRead, Serialize, PartialEq, Debug)]
@@ -64,122 +60,154 @@ impl Replacement<'_> {
         })
     }
 
-    fn as_text_edit(&self, content: &str) -> Option<TextEdit> {
+    fn try_into_text_edit(self, content: &str) -> Option<TextEdit> {
         Some(TextEdit {
             range: Range {
                 start: Self::offset_to_position(self.offset, content)?,
-                end: Self::offset_to_position(self.offset + self.length, content)?,
+                end: Self::offset_to_position(self.offset.checked_add(self.length)?, content)?,
             },
-            new_text: self.text.to_string(),
+            new_text: self.text.into_owned(),
         })
     }
 }
 
 impl ClangFormatter {
-    pub fn new(cmd: &str, wdir: Option<&str>) -> Self {
+    pub fn new(cmd: OsString, working_dir: Option<PathBuf>) -> Self {
         Self {
-            temp_dir: tempdir().expect("faile to creat temp dir"),
-            path: cmd.to_owned(),
-            working_dir: wdir.map(ToOwned::to_owned),
+            path: cmd,
+            working_dir,
         }
     }
 
-    fn get_temp_file_path(&self, content: &str) -> Option<PathBuf> {
-        let p = self.temp_dir.path().join("format-temp.proto");
-        let mut file = File::create(p.clone()).ok()?;
-        file.write_all(content.as_ref()).ok()?;
-        Some(p)
+    /// # Cancellation safety
+    ///
+    /// This method is cancel safe.
+    pub async fn format_document(&self, filename: &str, content: &str) -> Option<Vec<TextEdit>> {
+        let output = self.run_clang_format(filename, content, &[]).await?;
+        Self::output_to_textedit(&output, content)
     }
 
-    fn get_command(&self, f: &str, u: &Path) -> Option<Command> {
-        let mut c = Command::new(self.path.as_str());
-        if let Some(wd) = &self.working_dir {
-            c.current_dir(wd.as_str());
-        }
-        c.stdin(File::open(u).ok()?);
-        c.args([
-            "--output-replacements-xml",
-            format!("--assume-filename={f}").as_str(),
-        ]);
-        Some(c)
-    }
-
-    fn output_to_textedit(output: &str, content: &str) -> Option<Vec<TextEdit>> {
-        let r = Replacements::from_str(output).ok()?;
-        let edits = r
-            .replacements
-            .into_iter()
-            .filter_map(|r| r.as_text_edit(content.as_ref()))
-            .collect();
-
-        Some(edits)
-    }
-}
-
-impl ProtoFormatter for ClangFormatter {
-    fn format_document(&self, filename: &str, content: &str) -> Option<Vec<TextEdit>> {
-        let p = self.get_temp_file_path(content)?;
-        let mut cmd = self.get_command(filename, p.as_ref())?;
-        let output = cmd.output().ok()?;
-        if !output.status.success() {
-            tracing::error!(
-                status = output.status.code(),
-                "failed to execute clang-format"
-            );
-            return None;
-        }
-        Self::output_to_textedit(&String::from_utf8_lossy(&output.stdout), content)
-    }
-
-    fn format_document_range(
+    pub async fn format_document_range(
         &self,
         r: &Range,
         filename: &str,
         content: &str,
     ) -> Option<Vec<TextEdit>> {
-        let p = self.get_temp_file_path(content)?;
-        let start = r.start.line + 1;
-        let end = r.end.line + 1;
+        let line_arg = range_to_lines_arg(r);
+        let extra_args = ["--lines", &line_arg];
+
         let output = self
-            .get_command(filename, p.as_ref())?
-            .args(["--lines", format!("{start}:{end}").as_str()])
-            .output()
+            .run_clang_format(filename, content, &extra_args)
+            .await?;
+        Self::output_to_textedit(&output, content)
+    }
+
+    async fn run_clang_format(
+        &self,
+        filename: &str,
+        content: &str,
+        extra_args: &[&str],
+    ) -> Option<String> {
+        let mut c = Command::new(&self.path);
+
+        if let Some(wd) = &self.working_dir {
+            c.current_dir(wd);
+        }
+
+        c.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .args(["--output-replacements-xml", "--assume-filename", filename])
+            .args(extra_args)
+            .kill_on_drop(true);
+
+        let process = async {
+            use tokio::io::AsyncWriteExt as _;
+
+            let mut child = c.spawn()?;
+
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin.write_all(content.as_bytes()).await?;
+            }
+
+            child.wait_with_output().await
+        };
+
+        let output_result = tokio::time::timeout(CLANG_FORMAT_TIMEOUT, process)
+            .await
+            .inspect_err(|_| {
+                tracing::error!(
+                    filename,
+                    timeout_ms = CLANG_FORMAT_TIMEOUT.as_millis(),
+                    "clang-format execution timed out and was killed"
+                );
+            })
             .ok()?;
 
-        if !output.status.success() {
+        let output = output_result
+            .inspect_err(|error| tracing::error!(%error, "failed to run clang-format"))
+            .ok()?;
+
+        if output.status.success() {
+            Some(
+                String::from_utf8(output.stdout)
+                    .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned()),
+            )
+        } else {
             tracing::error!(
                 status = output.status.code(),
+                error = %String::from_utf8_lossy(&output.stderr),
                 "failed to execute clang-format"
             );
-            return None;
+            None
         }
-        Self::output_to_textedit(&String::from_utf8_lossy(&output.stdout), content)
     }
+
+    fn output_to_textedit(output: &str, content: &str) -> Option<Vec<TextEdit>> {
+        let r = Replacements::from_str(output)
+            .inspect_err(|error| tracing::warn!(?error, "failed to parse clang-format XML"))
+            .ok()?;
+
+        r.replacements
+            .into_iter()
+            .map(|r| r.try_into_text_edit(content))
+            .collect()
+    }
+}
+
+fn range_to_lines_arg(range: &Range) -> String {
+    let start = range.start.line.saturating_add(1);
+    let end_line = if range.end.character == 0 && range.end.line > range.start.line {
+        range.end.line - 1
+    } else {
+        range.end.line
+    };
+    let end = end_line.saturating_add(1);
+    format!("{start}:{end}")
 }
 
 #[cfg(test)]
 mod test {
-    use hard_xml::XmlRead;
     use insta::{assert_yaml_snapshot, with_settings};
 
-    use super::{Replacement, Replacements};
+    use super::*;
 
     #[test]
-    fn test_reading_xml() {
+    fn reading_xml() {
         let c = include_str!("input/replacement.xml");
         let r = Replacements::from_str(c).unwrap();
         assert_yaml_snapshot!(r);
     }
 
     #[test]
-    fn test_reading_empty_xml() {
+    fn reading_empty_xml() {
         let c = include_str!("input/empty.xml");
         let r = Replacements::from_str(c).unwrap();
         assert_yaml_snapshot!(r);
     }
 
     #[test]
-    fn test_offset_to_position() {
+    fn offset_to_position() {
         let c = include_str!("input/test.proto");
         let pos = vec![0, 4, 22, 999];
         for i in pos {
@@ -190,7 +218,7 @@ mod test {
     }
 
     #[test]
-    fn test_offset_to_position_cyrillic() {
+    fn offset_to_position_cyrillic() {
         // Test with Cyrillic characters (multi-byte UTF-8)
         let c = include_str!("input/test_cyrillic.proto");
         // Byte offset 134 corresponds to UTF-16 code unit 77 from the start of line 1
@@ -204,7 +232,7 @@ mod test {
     }
 
     #[test]
-    fn test_textedit_from_clang_output_cyrillic() {
+    fn textedit_from_clang_output_cyrillic() {
         // Test that the complete flow works with Cyrillic characters
         // This simulates what clang-format would output for the Cyrillic comment
         let content = include_str!("input/test_cyrillic.proto");
@@ -227,18 +255,37 @@ mod test {
 </replacements>"
         );
 
-        let r = Replacements::from_str(&xml_output).unwrap();
+        let mut r = Replacements::from_str(&xml_output).unwrap();
         assert_eq!(r.replacements.len(), 1);
 
-        let replacement = &r.replacements[0];
-        assert_eq!(replacement.offset, 134);
+        let replacement = r.replacements.remove(0);
+        assert_eq!(replacement.offset, offset);
         assert_eq!(replacement.length, 1);
 
-        let text_edit = replacement.as_text_edit(content).unwrap();
+        let text_edit = replacement.try_into_text_edit(content).unwrap();
         // The edit should be at line 1, character 77 (not 119)
         assert_eq!(text_edit.range.start.line, 1);
         assert_eq!(text_edit.range.start.character, 77);
         assert_eq!(text_edit.range.end.line, 1);
         assert_eq!(text_edit.range.end.character, 78);
+    }
+
+    #[test]
+    fn range_to_lines_arg_handles_exclusive_end() {
+        let range = |start_line, start_char, end_line, end_char| Range {
+            start: Position::new(start_line, start_char),
+            end: Position::new(end_line, end_char),
+        };
+
+        // Shift+Down / triple-click on line 3 (1-based line 4) ends at 4:0
+        assert_eq!(range_to_lines_arg(&range(3, 0, 4, 0)), "4:4");
+        // Selection inside one line
+        assert_eq!(range_to_lines_arg(&range(3, 2, 3, 10)), "4:4");
+        // Selection reaching into the next line
+        assert_eq!(range_to_lines_arg(&range(3, 0, 4, 5)), "4:5");
+        // Empty selection at line start must not underflow
+        assert_eq!(range_to_lines_arg(&range(0, 0, 0, 0)), "1:1");
+        // Inverted range shouldn't panic or underflow either
+        assert_eq!(range_to_lines_arg(&range(4, 0, 3, 0)), "5:4");
     }
 }

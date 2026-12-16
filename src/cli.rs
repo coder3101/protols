@@ -75,8 +75,7 @@ impl Cli {
     pub fn get_include_paths(&self) -> Vec<std::path::PathBuf> {
         self.include_paths
             .as_ref()
-            .map(|ic| ic.iter().map(std::path::PathBuf::from).collect())
-            .unwrap_or_default()
+            .map_or_default(|ic| ic.iter().map(std::path::PathBuf::from).collect())
     }
 }
 
@@ -89,7 +88,7 @@ mod test {
         // Test with no arguments
         let args = vec!["protols"];
         let cli = Cli::try_parse_from(args).expect("Should parse empty args");
-        assert!(cli.get_include_paths().is_empty());
+        assert_eq!(cli.get_include_paths(), [] as [std::path::PathBuf; 0]);
 
         // Test with include paths
         let args = vec!["protols", "--include-paths=/path1,/path2"];

@@ -3,7 +3,9 @@ use std::sync::Arc;
 use async_lsp::lsp_types::{Range, Url};
 use tree_sitter::{LanguageError, Parser, Query, Tree};
 
-use crate::model::{ElementKind, ModelElement, SpatialEntry, build_meta_model};
+use crate::model::{self, ElementKind, ModelElement, SpatialEntry};
+use crate::server::state::DocumentVersion;
+
 pub struct ProtoParser {
     parser: tree_sitter::Parser,
 }
@@ -11,6 +13,7 @@ pub struct ProtoParser {
 #[derive(Clone)]
 pub struct ProtoDocument {
     pub uri: Url,
+    pub version: DocumentVersion,
     pub package: String,
     pub elements: Vec<ModelElement>,
     pub spatial_index: Vec<SpatialEntry>,
@@ -40,12 +43,13 @@ impl ProtoDocument {
     pub fn try_from_input(
         uri: Url,
         source: &[u8],
+        version: DocumentVersion,
         query: &Query,
         ts_parser: &mut Parser,
     ) -> Option<Self> {
         let tree = ts_parser.parse(source, None)?;
 
-        let (package, elements) = build_meta_model(tree.root_node(), source, query);
+        let (package, elements) = model::build_meta_model(tree.root_node(), source, query);
 
         let mut spatial_index = Vec::with_capacity(elements.len() * 2);
 
@@ -57,6 +61,7 @@ impl ProtoDocument {
 
         Some(Self {
             uri,
+            version,
             package,
             elements,
             spatial_index,
@@ -120,8 +125,15 @@ impl ProtoParser {
         &mut self,
         uri: Url,
         contents: impl AsRef<[u8]>,
+        version: DocumentVersion,
         metamodel_query: &Query,
     ) -> Option<ProtoDocument> {
-        ProtoDocument::try_from_input(uri, contents.as_ref(), metamodel_query, &mut self.parser)
+        ProtoDocument::try_from_input(
+            uri,
+            contents.as_ref(),
+            version,
+            metamodel_query,
+            &mut self.parser,
+        )
     }
 }

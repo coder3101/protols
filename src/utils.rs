@@ -1,4 +1,7 @@
+use std::path::PathBuf;
+
 use async_lsp::lsp_types::{Position, Range};
+use tokio_util::sync::CancellationToken;
 use tree_sitter::{Node, Point};
 
 /// Converts a Tree-sitter [`Point`] into an LSP [`Position`].
@@ -108,17 +111,149 @@ pub fn clean_proto_comment(raw_text: &str) -> String {
     if let Some(inner) = raw_text.strip_prefix("/*")
         && let Some(uncommented) = inner.strip_suffix("*/")
     {
-        return uncommented.to_string();
+        return uncommented.to_owned();
     }
 
     if let Some(uncommented) = raw_text.strip_prefix("//") {
         return uncommented
             .strip_prefix(' ')
             .unwrap_or(uncommented)
-            .to_string();
+            .to_owned();
     }
 
-    raw_text.to_string()
+    raw_text.to_owned()
+}
+
+pub(crate) async fn wait_for_shutdown_signals(token: CancellationToken) {
+    use futures::FutureExt;
+    let mut signal_futures = Vec::new();
+
+    signal_futures.push(
+        async {
+            let _ = tokio::signal::ctrl_c().await;
+            tracing::info!("Ctrl+C received");
+        }
+        .boxed(),
+    );
+
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+
+        let unix_kinds = [
+            (SignalKind::terminate(), "SIGTERM"),
+            (SignalKind::hangup(), "SIGHUP"),
+            (SignalKind::quit(), "SIGQUIT"),
+        ];
+
+        for (kind, name) in unix_kinds {
+            if let Ok(mut stream) = signal(kind) {
+                signal_futures.push(
+                    async move {
+                        stream.recv().await;
+                        tracing::info!("{name} received");
+                    }
+                    .boxed(),
+                );
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows::{ctrl_close, ctrl_logoff, ctrl_shutdown};
+
+        let windows_signals = [
+            (
+                async {
+                    ctrl_close().ok()?.recv().await;
+                    Some(())
+                }
+                .boxed(),
+                "Windows console close event",
+            ),
+            (
+                async {
+                    ctrl_logoff().ok()?.recv().await;
+                    Some(())
+                }
+                .boxed(),
+                "Windows logoff event",
+            ),
+            (
+                async {
+                    ctrl_shutdown().ok()?.recv().await;
+                    Some(())
+                }
+                .boxed(),
+                "Windows shutdown event",
+            ),
+        ];
+
+        for (mut fut, name) in windows_signals {
+            signal_futures.push(
+                async move {
+                    let _ = fut.await;
+                    tracing::info!("{name} received");
+                }
+                .boxed(),
+            );
+        }
+    }
+
+    let _ = futures::future::select_all(signal_futures).await;
+
+    token.cancel();
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct OutermostPaths(Vec<PathBuf>);
+
+impl OutermostPaths {
+    pub fn from_iter(paths: impl IntoIterator<Item = PathBuf>) -> Self {
+        let mut raw_paths: Vec<_> = paths.into_iter().collect();
+
+        raw_paths.sort_unstable();
+        raw_paths.dedup();
+
+        let mut outermost = Vec::with_capacity(raw_paths.len());
+
+        for path in raw_paths {
+            if !outermost
+                .last()
+                .is_some_and(|outer| path.starts_with(outer))
+            {
+                outermost.push(path);
+            }
+        }
+
+        Self(outermost)
+    }
+
+    pub fn into_inner(self) -> Vec<PathBuf> {
+        self.0
+    }
+
+    pub fn iter(&self) -> std::slice::Iter<'_, PathBuf> {
+        self.0.iter()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+impl IntoIterator for OutermostPaths {
+    type Item = PathBuf;
+    type IntoIter = std::vec::IntoIter<Self::Item>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
 }
 
 #[cfg(test)]

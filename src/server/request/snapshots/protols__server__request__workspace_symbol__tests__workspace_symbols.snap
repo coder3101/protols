@@ -1,0 +1,181 @@
+---
+source: src/server/request/workspace_symbol.rs
+expression: all_symbols
+---
+- name: Address
+  kind: 23
+  containerName: Author
+  location:
+    uri: "file://<redacted>/input/b.proto"
+    range:
+      start:
+        line: 9
+        character: 11
+      end:
+        line: 9
+        character: 18
+- name: Author
+  kind: 23
+  location:
+    uri: "file://<redacted>/input/b.proto"
+    range:
+      start:
+        line: 5
+        character: 8
+      end:
+        line: 5
+        character: 14
+- name: Baz
+  kind: 23
+  containerName: Foobar
+  location:
+    uri: "file://<redacted>/input/c.proto"
+    range:
+      start:
+        line: 8
+        character: 11
+      end:
+        line: 8
+        character: 14
+- name: Book
+  kind: 23
+  location:
+    uri: "file://<redacted>/input/a.proto"
+    range:
+      start:
+        line: 10
+        character: 8
+      end:
+        line: 10
+        character: 12
+- name: Foobar
+  kind: 23
+  location:
+    uri: "file://<redacted>/input/c.proto"
+    range:
+      start:
+        line: 5
+        character: 8
+      end:
+        line: 5
+        character: 14
+- name: a
+  kind: 8
+  containerName: Foobar
+  location:
+    uri: "file://<redacted>/input/c.proto"
+    range:
+      start:
+        line: 12
+        character: 7
+      end:
+        line: 12
+        character: 8
+- name: author
+  kind: 8
+  containerName: Book
+  location:
+    uri: "file://<redacted>/input/a.proto"
+    range:
+      start:
+        line: 11
+        character: 10
+      end:
+        line: 11
+        character: 16
+- name: b
+  kind: 8
+  containerName: Baz
+  location:
+    uri: "file://<redacted>/input/c.proto"
+    range:
+      start:
+        line: 9
+        character: 12
+      end:
+        line: 9
+        character: 13
+- name: ctx
+  kind: 8
+  containerName: Book
+  location:
+    uri: "file://<redacted>/input/a.proto"
+    range:
+      start:
+        line: 15
+        character: 23
+      end:
+        line: 15
+        character: 26
+- name: foo
+  kind: 8
+  containerName: Book
+  location:
+    uri: "file://<redacted>/input/a.proto"
+    range:
+      start:
+        line: 12
+        character: 18
+      end:
+        line: 12
+        character: 21
+- name: foo
+  kind: 8
+  containerName: Author
+  location:
+    uri: "file://<redacted>/input/b.proto"
+    range:
+      start:
+        line: 13
+        character: 11
+      end:
+        line: 13
+        character: 14
+- name: name
+  kind: 8
+  containerName: Author
+  location:
+    uri: "file://<redacted>/input/b.proto"
+    range:
+      start:
+        line: 6
+        character: 10
+      end:
+        line: 6
+        character: 14
+- name: reason
+  kind: 8
+  containerName: Book
+  location:
+    uri: "file://<redacted>/input/a.proto"
+    range:
+      start:
+        line: 14
+        character: 17
+      end:
+        line: 14
+        character: 23
+- name: z
+  kind: 8
+  containerName: Book
+  location:
+    uri: "file://<redacted>/input/a.proto"
+    range:
+      start:
+        line: 13
+        character: 26
+      end:
+        line: 13
+        character: 27
+- name: zip
+  kind: 8
+  containerName: Address
+  location:
+    uri: "file://<redacted>/input/b.proto"
+    range:
+      start:
+        line: 10
+        character: 12
+      end:
+        line: 10
+        character: 15
