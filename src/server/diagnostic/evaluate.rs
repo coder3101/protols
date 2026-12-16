@@ -15,6 +15,7 @@ use super::DiagnosticRegistryInner;
 use super::cache::{CachedDiagnostics, GrammarDiagnostics, ProtocDiagnostics};
 use super::protoc;
 use crate::config::WorkspaceProtoConfigs;
+use crate::server::progress;
 use crate::server::state::DocumentVersion;
 use crate::server::state::cache::ParsingResult;
 use crate::server::state::error::CoreError;
@@ -157,7 +158,7 @@ impl DiagnosticRegistryInner {
                 .await;
 
                 if !batch.is_empty() {
-                    self.send_partial_report(token.clone(), batch);
+                    progress::send_partial_result(&self.client, token.clone(), batch);
                 }
             } else {
                 self.process_workspace_chunk(
@@ -184,7 +185,7 @@ impl DiagnosticRegistryInner {
         if let Some(token) = active_token {
             let stale_reports: Vec<_> = stale_iter.collect();
             if !stale_reports.is_empty() {
-                self.send_partial_report(token, stale_reports);
+                progress::send_partial_result(&self.client, token, stale_reports);
             }
 
             return WorkspaceDiagnosticReportResult::Report(WorkspaceDiagnosticReport {

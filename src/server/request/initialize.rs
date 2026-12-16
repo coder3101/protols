@@ -93,7 +93,7 @@ fn build_server_capabilities(params: &InitializeParams) -> ServerCapabilities {
         // definition_provider: build_definition_provider(params),
         // hover_provider: build_hover_provider(params),
         document_symbol_provider: Some(OneOf::Left(true)),
-        // workspace_symbol_provider: build_workspace_symbol_provider(params),
+        workspace_symbol_provider: Some(build_workspace_symbol_provider(params)),
         // completion_provider: Some(CompletionOptions::default()),
         // rename_provider: build_rename_provider(params),
         document_formatting_provider: Some(OneOf::Left(true)),
@@ -231,21 +231,14 @@ fn build_hover_provider(params: &InitializeParams) -> Option<HoverProviderCapabi
 
 fn build_workspace_symbol_provider(
     params: &InitializeParams,
-) -> Option<OneOf<bool, WorkspaceSymbolOptions>> {
+) -> OneOf<bool, WorkspaceSymbolOptions> {
     let work_done_progress_options =
         ClientCapabilitiesSummary::build_work_done_progress_options(params);
 
-    params
-        .capabilities
-        .workspace
-        .as_ref()
-        .and_then(|cap| cap.symbol.as_ref())
-        .map(|_| {
-            OneOf::Right(WorkspaceSymbolOptions {
-                resolve_provider: Some(false),
-                work_done_progress_options,
-            })
-        })
+    OneOf::Right(WorkspaceSymbolOptions {
+        resolve_provider: Some(false),
+        work_done_progress_options,
+    })
 }
 
 fn build_rename_provider(params: &InitializeParams) -> Option<OneOf<bool, RenameOptions>> {

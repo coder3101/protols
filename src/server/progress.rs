@@ -1,10 +1,15 @@
+use std::marker::{PhantomData, Send, Sync};
+
 use async_lsp::ClientSocket;
+use async_lsp::lsp_types::notification::Notification;
 use async_lsp::lsp_types::notification::Progress;
 use async_lsp::lsp_types::request::WorkDoneProgressCreate;
 use async_lsp::lsp_types::{
     ProgressParams, ProgressParamsValue, ProgressToken, WorkDoneProgress, WorkDoneProgressBegin,
     WorkDoneProgressCreateParams, WorkDoneProgressEnd, WorkDoneProgressReport,
 };
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 use crate::config::client::ClientCapabilitiesSummary;
 
@@ -13,6 +18,15 @@ pub struct LspProgressChannel {
     token: ProgressToken,
     cancellable: bool,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PartialResultProgressParams<T> {
+    token: ProgressToken,
+    value: T,
+}
+
+struct PartialResultProgress<T>(PhantomData<T>);
 
 impl LspProgressChannel {
     pub async fn try_create(
@@ -154,5 +168,24 @@ impl OptionReporterExt for Option<LspProgressReporter> {
 
     fn with_range(&self, min_pct: u32, max_pct: u32) -> Self {
         self.as_ref().map(|r| r.with_range(min_pct, max_pct))
+    }
+}
+
+impl<T: Serialize + DeserializeOwned + Sync + Send + 'static> Notification
+    for PartialResultProgress<T>
+{
+    type Params = PartialResultProgressParams<T>;
+    const METHOD: &'static str = Progress::METHOD;
+}
+
+pub(crate) fn send_partial_result<T: Serialize + DeserializeOwned + Sync + Send + 'static>(
+    client: &ClientSocket,
+    token: ProgressToken,
+    value: T,
+) {
+    let params = PartialResultProgressParams { token, value };
+
+    if let Err(error) = client.notify::<PartialResultProgress<T>>(params) {
+        tracing::error!(?error, "Failed to send partial result notification");
     }
 }

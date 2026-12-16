@@ -4,7 +4,6 @@ mod index;
 mod rename;
 mod resolve;
 pub(super) mod unique_uris;
-mod workspace_symbol;
 
 use futures::Stream;
 use futures::future::{BoxFuture, Either, FutureExt, Shared};

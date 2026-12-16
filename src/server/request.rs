@@ -4,4 +4,4 @@ mod formatting;
 mod initialize;
 mod shutdown;
 mod workpsace_diagnostic;
-// mod workspace_symbol;
+mod workspace_symbol;

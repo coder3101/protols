@@ -13,7 +13,6 @@ use super::state::ProtoLanguageState;
 mod cache;
 mod evaluate;
 mod lifecycle;
-mod partial;
 mod protoc;
 
 #[derive(Clone)]

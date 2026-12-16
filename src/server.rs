@@ -31,6 +31,7 @@ mod request;
 pub(super) mod state;
 
 pub struct ProtoLanguageServer {
+    pub client: ClientSocket,
     pub state: ProtoLanguageState,
     pub configs: Arc<tokio::sync::RwLock<WorkspaceProtoConfigs>>,
     pub shutdown_token: CancellationToken,
@@ -54,16 +55,17 @@ impl ProtoLanguageServer {
 
         let diagnostic_registry = DiagnosticRegistry::new(state.clone(), client.clone());
 
-        let notification_tx = notification::worker::Worker::start(
+        let notification_tx = self::notification::worker::Worker::start(
             state.clone(),
             configs.clone(),
             diagnostic_registry.clone(),
-            client,
+            client.clone(),
             log_handle,
             shutdown_token.child_token(),
         );
 
         Self {
+            client,
             state,
             configs,
             shutdown_token,
@@ -104,7 +106,7 @@ impl ProtoLanguageServer {
             // .request::<References, _>(Self::references)
             // .request::<GotoDefinition, _>(Self::definition)
             .request::<DocumentSymbolRequest, _>(Self::document_symbol)
-            // .request::<WorkspaceSymbolRequest, _>(Self::workspace_symbol)
+            .request::<WorkspaceSymbolRequest, _>(Self::workspace_symbol)
             .request::<Formatting, _>(Self::formatting)
             .request::<RangeFormatting, _>(Self::range_formatting)
             .request::<DocumentDiagnosticRequest, _>(Self::document_diagnostic)
